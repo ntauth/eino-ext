@@ -160,6 +160,7 @@ func NewChatModel(ctx context.Context, config *Config) (*ChatModel, error) {
 
 	return &ChatModel{
 		cli:                    cli,
+		byBedrock:              config.ByBedrock,
 		maxTokens:              config.MaxTokens,
 		model:                  model,
 		stopSequences:          config.StopSequences,
@@ -327,6 +328,7 @@ type ResponseFormat struct {
 type ChatModel struct {
 	cli anthropic.Client
 
+	byBedrock              bool
 	maxTokens              int
 	model                  string
 	stopSequences          []string
@@ -486,7 +488,7 @@ func (cm *ChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingChatM
 	if len(tools) == 0 {
 		return nil, errors.New("no tools to bind")
 	}
-	aTools, err := toAnthropicToolParam(tools)
+	aTools, err := cm.toAnthropicToolParam(tools)
 	if err != nil {
 		return nil, fmt.Errorf("to anthropic tool param fail: %w", err)
 	}
@@ -503,7 +505,7 @@ func (cm *ChatModel) BindTools(tools []*schema.ToolInfo) error {
 	if len(tools) == 0 {
 		return errors.New("no tools to bind")
 	}
-	result, err := toAnthropicToolParam(tools)
+	result, err := cm.toAnthropicToolParam(tools)
 	if err != nil {
 		return err
 	}
@@ -519,7 +521,7 @@ func (cm *ChatModel) BindForcedTools(tools []*schema.ToolInfo) error {
 	if len(tools) == 0 {
 		return errors.New("no tools to bind")
 	}
-	result, err := toAnthropicToolParam(tools)
+	result, err := cm.toAnthropicToolParam(tools)
 	if err != nil {
 		return err
 	}
@@ -542,7 +544,7 @@ func newCacheControlParam(ctrl *CacheControl) anthropic.CacheControlEphemeralPar
 	return p
 }
 
-func toAnthropicToolParam(tools []*schema.ToolInfo) ([]anthropic.ToolUnionParam, error) {
+func (cm *ChatModel) toAnthropicToolParam(tools []*schema.ToolInfo) ([]anthropic.ToolUnionParam, error) {
 	if len(tools) == 0 {
 		return nil, nil
 	}
@@ -554,18 +556,18 @@ func toAnthropicToolParam(tools []*schema.ToolInfo) ([]anthropic.ToolUnionParam,
 			return nil, fmt.Errorf("convert to json schema fail: %w", err)
 		}
 
-		var inputSchema anthropic.ToolInputSchemaParam
-		if s != nil {
-			inputSchema = anthropic.ToolInputSchemaParam{
-				Properties: s.Properties,
-				Required:   s.Required,
-			}
+		inputSchema, err := toolInputSchemaFromJSONSchema(s)
+		if err != nil {
+			return nil, fmt.Errorf("convert tool %q input schema fail: %w", tool.Name, err)
 		}
 
 		toolParam := &anthropic.ToolParam{
 			Name:        tool.Name,
 			Description: param.NewOpt(tool.Desc),
 			InputSchema: inputSchema,
+		}
+		if !cm.byBedrock && toolStrictEnabled(tool) {
+			toolParam.Strict = param.NewOpt(true)
 		}
 
 		if isBreakpointTool(tool) {
@@ -578,8 +580,8 @@ func toAnthropicToolParam(tools []*schema.ToolInfo) ([]anthropic.ToolUnionParam,
 	return result, nil
 }
 
-func toAnthropicDeferredToolParam(tools []*schema.ToolInfo) ([]anthropic.ToolUnionParam, error) {
-	result, err := toAnthropicToolParam(tools)
+func (cm *ChatModel) toAnthropicDeferredToolParam(tools []*schema.ToolInfo) ([]anthropic.ToolUnionParam, error) {
+	result, err := cm.toAnthropicToolParam(tools)
 	if err != nil {
 		return nil, err
 	}
@@ -696,7 +698,7 @@ func (cm *ChatModel) genParamsAndOptions(input []*schema.Message, opts ...model.
 	}
 
 	// Collect tools from ToolSearchResult in Tool-role messages and add to msgParams.Tools
-	if err = populateToolSearchResultTools(&msgParams, msgs); err != nil {
+	if err = populateToolSearchResultTools(&msgParams, msgs, cm); err != nil {
 		return msgParams, reqOpts, err
 	}
 
@@ -815,7 +817,7 @@ func isToolResultMessage(mp anthropic.MessageParam) bool {
 	return true
 }
 
-func populateToolSearchResultTools(params *anthropic.MessageNewParams, msgs []*schema.Message) error {
+func populateToolSearchResultTools(params *anthropic.MessageNewParams, msgs []*schema.Message, cm *ChatModel) error {
 	// Build set of existing tool names
 	existingNames := make(map[string]bool)
 	for _, t := range params.Tools {
@@ -840,7 +842,7 @@ func populateToolSearchResultTools(params *anthropic.MessageNewParams, msgs []*s
 				existingNames[tool.Name] = true
 			}
 			// Convert to deferred tool params and append
-			deferredTools, err := toAnthropicDeferredToolParam(part.ToolSearchResult.Tools)
+			deferredTools, err := cm.toAnthropicDeferredToolParam(part.ToolSearchResult.Tools)
 			if err != nil {
 				return fmt.Errorf("convert tool search result tools fail: %w", err)
 			}
@@ -856,14 +858,14 @@ func (cm *ChatModel) populateTools(params *anthropic.MessageNewParams, commonOpt
 
 	if commonOptions.Tools != nil {
 		var err error
-		if tools, err = toAnthropicToolParam(commonOptions.Tools); err != nil {
+		if tools, err = cm.toAnthropicToolParam(commonOptions.Tools); err != nil {
 			return err
 		}
 	}
 
 	toolSearchAlgorithm := cm.toolSearchAlgorithm
 	if len(commonOptions.DeferredTools) > 0 {
-		dt, err := toAnthropicDeferredToolParam(commonOptions.DeferredTools)
+		dt, err := cm.toAnthropicDeferredToolParam(commonOptions.DeferredTools)
 		if err != nil {
 			return err
 		}
@@ -891,7 +893,7 @@ func (cm *ChatModel) populateTools(params *anthropic.MessageNewParams, commonOpt
 	}
 
 	if commonOptions.ToolSearchTool != nil {
-		searchTools, err := toAnthropicToolParam([]*schema.ToolInfo{commonOptions.ToolSearchTool})
+		searchTools, err := cm.toAnthropicToolParam([]*schema.ToolInfo{commonOptions.ToolSearchTool})
 		if err != nil {
 			return err
 		}

@@ -175,6 +175,7 @@ type BedrockConfig struct {
 type Model struct {
 	cli anthropic.Client
 
+	byBedrock              bool
 	model                  string
 	maxTokens              int
 	stopSequences          []string
@@ -225,6 +226,7 @@ func New(ctx context.Context, cfg *Config) (*Model, error) {
 
 	return &Model{
 		cli:                    cli,
+		byBedrock:              cfg.ByBedrock != nil,
 		model:                  cfg.Model,
 		maxTokens:              cfg.MaxTokens,
 		stopSequences:          cfg.StopSequences,
@@ -576,7 +578,7 @@ func (m *Model) populateTools(req *anthropic.MessageNewParams, options *model.Op
 	var tools []anthropic.ToolUnionParam
 
 	if options.Tools != nil {
-		functionTools, err := toFunctionTools(options.Tools)
+		functionTools, err := toFunctionTools(options.Tools, m.byBedrock)
 		if err != nil {
 			return fmt.Errorf("convert call-time function tools failed: %w", err)
 		}
@@ -584,7 +586,7 @@ func (m *Model) populateTools(req *anthropic.MessageNewParams, options *model.Op
 	}
 
 	if options.DeferredTools != nil {
-		deferredTools, err := toDeferredFunctionTools(options.DeferredTools)
+		deferredTools, err := toDeferredFunctionTools(options.DeferredTools, m.byBedrock)
 		if err != nil {
 			return fmt.Errorf("convert call-time deferred tools failed: %w", err)
 		}
@@ -592,7 +594,7 @@ func (m *Model) populateTools(req *anthropic.MessageNewParams, options *model.Op
 	}
 
 	if options.ToolSearchTool != nil {
-		toolSearchTools, err := toFunctionTools([]*schema.ToolInfo{options.ToolSearchTool})
+		toolSearchTools, err := toFunctionTools([]*schema.ToolInfo{options.ToolSearchTool}, m.byBedrock)
 		if err != nil {
 			return fmt.Errorf("convert call-time tool search tool failed: %w", err)
 		}

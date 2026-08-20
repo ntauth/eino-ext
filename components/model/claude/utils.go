@@ -19,8 +19,52 @@ package claude
 import (
 	"encoding/json"
 
+	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/cloudwego/eino/schema"
 	"github.com/eino-contrib/jsonschema"
 )
+
+func toolInputSchemaFromJSONSchema(s *jsonschema.Schema) (anthropic.ToolInputSchemaParam, error) {
+	if s == nil {
+		return anthropic.ToolInputSchemaParam{}, nil
+	}
+
+	schemaMap, err := jsonSchemaToMap(s)
+	if err != nil {
+		return anthropic.ToolInputSchemaParam{}, err
+	}
+
+	inputSchema := anthropic.ToolInputSchemaParam{
+		Properties: s.Properties,
+		Required:   s.Required,
+	}
+
+	extras := make(map[string]any)
+	for key, value := range schemaMap {
+		switch key {
+		case "type", "properties", "required":
+			continue
+		default:
+			extras[key] = value
+		}
+	}
+	if len(extras) > 0 {
+		inputSchema.ExtraFields = extras
+	}
+	return inputSchema, nil
+}
+
+func toolStrictEnabled(tool *schema.ToolInfo) bool {
+	if tool == nil || tool.Extra == nil {
+		return false
+	}
+	strict, ok := tool.Extra["strict"]
+	if !ok {
+		return false
+	}
+	enabled, ok := strict.(bool)
+	return ok && enabled
+}
 
 func jsonSchemaToMap(s *jsonschema.Schema) (map[string]any, error) {
 	b, err := json.Marshal(s)

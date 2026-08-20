@@ -811,7 +811,7 @@ func TestSetToolInfoCacheControl(t *testing.T) {
 		ctrl.TTL = anthropic.CacheControlEphemeralTTLTTL5m
 		toolInfo = SetToolInfoCacheControl(toolInfo, &ctrl)
 
-		tools, err := toFunctionTools([]*schema.ToolInfo{toolInfo})
+		tools, err := toFunctionTools([]*schema.ToolInfo{toolInfo}, false)
 		if err != nil {
 			t.Fatalf("toFunctionTools() error = %v", err)
 		}
@@ -826,7 +826,7 @@ func TestSetToolInfoCacheControl(t *testing.T) {
 	t.Run("tool without cache control has no cache_control in param", func(t *testing.T) {
 		toolInfo := testToolInfo("fn")
 
-		tools, err := toFunctionTools([]*schema.ToolInfo{toolInfo})
+		tools, err := toFunctionTools([]*schema.ToolInfo{toolInfo}, false)
 		if err != nil {
 			t.Fatalf("toFunctionTools() error = %v", err)
 		}

@@ -518,21 +518,25 @@ func toAnthropicImageMediaType(mimeType string) (anthropic.Base64ImageSourceMedi
 	}
 }
 
-func toFunctionTools(functionTools []*schema.ToolInfo) ([]anthropic.ToolUnionParam, error) {
+func toFunctionTools(functionTools []*schema.ToolInfo, byBedrock bool) ([]anthropic.ToolUnionParam, error) {
 	tools := make([]anthropic.ToolUnionParam, 0, len(functionTools))
 	for _, tool := range functionTools {
 		s, err := tool.ToJSONSchema()
 		if err != nil {
 			return nil, fmt.Errorf("failed to convert tool %q parameters to JSON schema: %w", tool.Name, err)
 		}
+		inputSchema, err := toolInputSchemaFromJSONSchema(s)
+		if err != nil {
+			return nil, fmt.Errorf("failed to convert tool %q input schema: %w", tool.Name, err)
+		}
 		toolParam := &anthropic.ToolParam{
 			Type:        anthropic.ToolTypeCustom,
 			Name:        tool.Name,
 			Description: newClaudeStrOpt(tool.Desc),
-			InputSchema: anthropic.ToolInputSchemaParam{
-				Properties: s.Properties,
-				Required:   s.Required,
-			},
+			InputSchema: inputSchema,
+		}
+		if !byBedrock && toolStrictEnabled(tool) {
+			toolParam.Strict = param.NewOpt(true)
 		}
 		if hasCacheControlOnToolInfo(tool) {
 			toolParam.CacheControl = *getToolInfoCacheControl(tool)
@@ -542,8 +546,8 @@ func toFunctionTools(functionTools []*schema.ToolInfo) ([]anthropic.ToolUnionPar
 	return tools, nil
 }
 
-func toDeferredFunctionTools(functionTools []*schema.ToolInfo) ([]anthropic.ToolUnionParam, error) {
-	tools, err := toFunctionTools(functionTools)
+func toDeferredFunctionTools(functionTools []*schema.ToolInfo, byBedrock bool) ([]anthropic.ToolUnionParam, error) {
+	tools, err := toFunctionTools(functionTools, byBedrock)
 	if err != nil {
 		return nil, err
 	}

@@ -1026,7 +1026,7 @@ func TestDuplicateToolError(t *testing.T) {
 		},
 	}
 
-	err := populateToolSearchResultTools(params, msgs)
+	err := populateToolSearchResultTools(params, msgs, &ChatModel{})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "tool 'existing_tool' from ToolSearchResult already exists in tool list")
 }

@@ -1,0 +1,79 @@
+/*
+ * Copyright 2026 CloudWeGo Authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package agenticclaude
+
+import (
+	"encoding/json"
+
+	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/cloudwego/eino/schema"
+	"github.com/eino-contrib/jsonschema"
+)
+
+func jsonSchemaToMap(s *jsonschema.Schema) (map[string]any, error) {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]any
+	if err = json.Unmarshal(b, &m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func toolInputSchemaFromJSONSchema(s *jsonschema.Schema) (anthropic.ToolInputSchemaParam, error) {
+	if s == nil {
+		return anthropic.ToolInputSchemaParam{}, nil
+	}
+
+	schemaMap, err := jsonSchemaToMap(s)
+	if err != nil {
+		return anthropic.ToolInputSchemaParam{}, err
+	}
+
+	inputSchema := anthropic.ToolInputSchemaParam{
+		Properties: s.Properties,
+		Required:   s.Required,
+	}
+
+	extras := make(map[string]any)
+	for key, value := range schemaMap {
+		switch key {
+		case "type", "properties", "required":
+			continue
+		default:
+			extras[key] = value
+		}
+	}
+	if len(extras) > 0 {
+		inputSchema.ExtraFields = extras
+	}
+	return inputSchema, nil
+}
+
+func toolStrictEnabled(tool *schema.ToolInfo) bool {
+	if tool == nil || tool.Extra == nil {
+		return false
+	}
+	strict, ok := tool.Extra["strict"]
+	if !ok {
+		return false
+	}
+	enabled, ok := strict.(bool)
+	return ok && enabled
+}
