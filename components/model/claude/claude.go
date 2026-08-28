@@ -737,7 +737,7 @@ func (cm *ChatModel) populateInput(params *anthropic.MessageNewParams, sysInstru
 	hasSetMsgBreakPoint := false
 
 	for _, msg := range msgs {
-		msgParam, err := convSchemaMessage(msg)
+		msgParam, err := cm.convSchemaMessage(msg)
 		if err != nil {
 			return fmt.Errorf("convert schema message fail: %w", err)
 		}
@@ -1055,7 +1055,41 @@ func (cm *ChatModel) IsCallbacksEnabled() bool {
 	return true
 }
 
-func convSchemaMessage(message *schema.Message) (mp anthropic.MessageParam, err error) {
+func (cm *ChatModel) convImagePartCommon(image *schema.MessagePartCommon) (anthropic.ContentBlockParamUnion, error) {
+	var empty anthropic.ContentBlockParamUnion
+	if image.URL != nil && *image.URL != "" {
+		return anthropic.NewImageBlock(anthropic.URLImageSourceParam{URL: *image.URL}), nil
+	}
+	if image.Base64Data != nil && *image.Base64Data != "" {
+		if image.MIMEType == "" {
+			return empty, fmt.Errorf("image part must have MIMEType when use Base64Data")
+		}
+		if strings.HasPrefix(*image.Base64Data, "data:") {
+			return empty, fmt.Errorf("Base64Data should be a raw base64 string, but it has a 'data:' prefix")
+		}
+		return anthropic.NewImageBlockBase64(image.MIMEType, *image.Base64Data), nil
+	}
+	return empty, fmt.Errorf("image part must have either a URL or Base64Data")
+}
+
+func (cm *ChatModel) convFileInputPart(file *schema.MessageInputFile) (anthropic.ContentBlockParamUnion, error) {
+	var empty anthropic.ContentBlockParamUnion
+	if file.Base64Data != nil && *file.Base64Data != "" {
+		if file.MIMEType != "application/pdf" {
+			return empty, fmt.Errorf("anthropic document type not supported for MIME type: %s", file.MIMEType)
+		}
+		if strings.HasPrefix(*file.Base64Data, "data:") {
+			return empty, fmt.Errorf("Base64Data should be a raw base64 string, but it has a 'data:' prefix")
+		}
+		return anthropic.NewDocumentBlock(anthropic.Base64PDFSourceParam{Data: *file.Base64Data}), nil
+	}
+	if file.URL != nil && *file.URL != "" {
+		return anthropic.NewDocumentBlock(anthropic.URLPDFSourceParam{URL: *file.URL}), nil
+	}
+	return empty, fmt.Errorf("file part must have either a URL or Base64Data")
+}
+
+func (cm *ChatModel) convSchemaMessage(message *schema.Message) (mp anthropic.MessageParam, err error) {
 	var messageParams []anthropic.ContentBlockParamUnion
 
 	if message.Role == schema.Assistant {
@@ -1136,22 +1170,20 @@ func convSchemaMessage(message *schema.Message) (mp anthropic.MessageParam, err 
 					if message.UserInputMultiContent[i].Image == nil {
 						return mp, fmt.Errorf("image field must not be nil when Type is ChatMessagePartTypeImageURL in user message")
 					}
-					image := message.UserInputMultiContent[i].Image
-					if image.URL != nil && *image.URL != "" {
-						messageParams = append(messageParams, anthropic.NewImageBlock(anthropic.URLImageSourceParam{
-							URL: *image.URL,
-						}))
-					} else if image.Base64Data != nil && *image.Base64Data != "" {
-						if image.MIMEType == "" {
-							return mp, fmt.Errorf("image part must have MIMEType when use Base64Data")
-						}
-						if strings.HasPrefix(*image.Base64Data, "data:") {
-							return mp, fmt.Errorf("Base64Data should be a raw base64 string, but it has a 'data:' prefix")
-						}
-						messageParams = append(messageParams, anthropic.NewImageBlockBase64(image.MIMEType, *image.Base64Data))
-					} else {
-						return mp, fmt.Errorf("image part must have either a URL or Base64Data")
+					block, err := cm.convImagePartCommon(&message.UserInputMultiContent[i].Image.MessagePartCommon)
+					if err != nil {
+						return mp, err
 					}
+					messageParams = append(messageParams, block)
+				case schema.ChatMessagePartTypeFileURL:
+					if message.UserInputMultiContent[i].File == nil {
+						return mp, fmt.Errorf("file field must not be nil when Type is ChatMessagePartTypeFileURL in user message")
+					}
+					block, err := cm.convFileInputPart(message.UserInputMultiContent[i].File)
+					if err != nil {
+						return mp, err
+					}
+					messageParams = append(messageParams, block)
 				default:
 					return mp, fmt.Errorf("anthropic message type not supported: %s", message.UserInputMultiContent[i].Type)
 				}
@@ -1169,22 +1201,11 @@ func convSchemaMessage(message *schema.Message) (mp anthropic.MessageParam, err 
 				if message.AssistantGenMultiContent[i].Image == nil {
 					return mp, fmt.Errorf("image field must not be nil when Type is ChatMessagePartTypeImageURL in assistant message")
 				}
-				image := message.AssistantGenMultiContent[i].Image
-				if image.URL != nil && *image.URL != "" {
-					messageParams = append(messageParams, anthropic.NewImageBlock(anthropic.URLImageSourceParam{
-						URL: *image.URL,
-					}))
-				} else if image.Base64Data != nil && *image.Base64Data != "" {
-					if image.MIMEType == "" {
-						return mp, fmt.Errorf("image part must have MIMEType when use Base64Data")
-					}
-					if strings.HasPrefix(*image.Base64Data, "data:") {
-						return mp, fmt.Errorf("Base64Data should be a raw base64 string, but it has a 'data:' prefix")
-					}
-					messageParams = append(messageParams, anthropic.NewImageBlockBase64(image.MIMEType, *image.Base64Data))
-				} else {
-					return mp, fmt.Errorf("image part must have either a URL or Base64Data")
+				block, err := cm.convImagePartCommon(&message.AssistantGenMultiContent[i].Image.MessagePartCommon)
+				if err != nil {
+					return mp, err
 				}
+				messageParams = append(messageParams, block)
 			default:
 				return mp, fmt.Errorf("anthropic message type not supported: %s", message.AssistantGenMultiContent[i].Type)
 			}
@@ -1264,6 +1285,11 @@ func convSchemaMessage(message *schema.Message) (mp anthropic.MessageParam, err 
 	}
 
 	return mp, nil
+}
+
+// convSchemaMessage is a test helper that converts messages with a default ChatModel.
+func convSchemaMessage(message *schema.Message) (anthropic.MessageParam, error) {
+	return (&ChatModel{}).convSchemaMessage(message)
 }
 
 func restoreToolSearchEventBlock(event ToolSearchEvent) (anthropic.ContentBlockParamUnion, error) {
