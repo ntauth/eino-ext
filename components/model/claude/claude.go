@@ -35,8 +35,8 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/vertex"
 	awsConfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
-	"golang.org/x/oauth2/google"
 	"github.com/eino-contrib/jsonschema"
+	"golang.org/x/oauth2/google"
 
 	"github.com/cloudwego/eino/components"
 
@@ -881,11 +881,15 @@ func (cm *ChatModel) populateTools(params *anthropic.MessageNewParams, commonOpt
 		switch toolSearchAlgorithm {
 		case ToolSearchAlgorithmBM25:
 			tools = append(tools, anthropic.ToolUnionParam{
-				OfToolSearchToolBm25_20251119: &anthropic.ToolSearchToolBm25_20251119Param{},
+				OfToolSearchToolBm25_20251119: &anthropic.ToolSearchToolBm25_20251119Param{
+					Type: anthropic.ToolSearchToolBm25_20251119TypeToolSearchToolBm25_20251119,
+				},
 			})
 		case ToolSearchAlgorithmRegex:
 			tools = append(tools, anthropic.ToolUnionParam{
-				OfToolSearchToolRegex20251119: &anthropic.ToolSearchToolRegex20251119Param{},
+				OfToolSearchToolRegex20251119: &anthropic.ToolSearchToolRegex20251119Param{
+					Type: anthropic.ToolSearchToolRegex20251119TypeToolSearchToolRegex20251119,
+				},
 			})
 		default:
 			return fmt.Errorf("unknown tool search algorithm: %s", toolSearchAlgorithm)

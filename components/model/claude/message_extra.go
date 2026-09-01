@@ -21,8 +21,24 @@ import (
 
 	"github.com/anthropics/anthropic-sdk-go"
 
+	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
 )
+
+func init() {
+	// Anthropic's tool-search stream emits ToolSearchEvents across multiple chunks, each carried
+	// in Message.Extra. schema.ConcatMessages merges Extra element-wise and, without a registered
+	// concat func for []ToolSearchEvent, fails with "cannot concat multiple non-zero value of type
+	// []claude.ToolSearchEvent" as soon as more than one chunk carries an event. Each chunk holds
+	// only its own events (see the streaming block handler), so concatenation is an ordered append.
+	compose.RegisterStreamChunkConcatFunc(func(items [][]ToolSearchEvent) ([]ToolSearchEvent, error) {
+		var merged []ToolSearchEvent
+		for _, item := range items {
+			merged = append(merged, item...)
+		}
+		return merged, nil
+	})
+}
 
 // CacheTTL is a type alias for the Anthropic SDK's cache control TTL.
 // Supported values: CacheTTL5m ("5m", default) and CacheTTL1h ("1h").
