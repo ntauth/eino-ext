@@ -1477,6 +1477,43 @@ func convOutputMessage(resp *anthropic.Message) (*schema.Message, error) {
 
 type streamContext struct {
 	toolIndex *int
+
+	// serverToolUse buffers the current streaming server_tool_use (tool-search) block. Its input
+	// arrives across input_json_delta chunks after an input-less content_block_start, so it is
+	// accumulated here and emitted as one ToolSearchEvent at content_block_stop — never routed into
+	// ToolCalls, which are client-dispatched and would turn a server-side search into a bogus,
+	// name-less tool call. Nil except while such a block is open.
+	serverToolUse *serverToolUseState
+}
+
+type serverToolUseState struct {
+	id    string
+	name  string
+	input strings.Builder
+}
+
+// flushServerToolUse emits the buffered server_tool_use (tool-search) block, if any, as one
+// ToolSearchEvent onto dst and clears the buffer. It is idempotent — a no-op when nothing is
+// buffered — so it can be called on whichever event closes the block first (content_block_stop, the
+// next content_block_start, or message_stop) without risking a double emit. Reports whether it
+// emitted, for callers that decide their return from it.
+func flushServerToolUse(sc *streamContext, dst *schema.Message) bool {
+	if sc == nil || sc.serverToolUse == nil {
+		return false
+	}
+	st := sc.serverToolUse
+	sc.serverToolUse = nil
+	input := st.input.String()
+	if input == "" {
+		input = "{}"
+	}
+	appendToolSearchEvent(dst, ToolSearchEvent{
+		Type:  "server_tool_use",
+		ID:    st.id,
+		Name:  st.name,
+		Input: json.RawMessage(input),
+	})
+	return true
 }
 
 func convContentBlockToEinoMsg(
@@ -1569,8 +1606,22 @@ func convStreamEvent(event anthropic.MessageStreamEventUnion, streamCtx *streamC
 		setCacheCreationInputTokens(result, int(e.Usage.CacheCreationInputTokens))
 		return result, nil
 
-	case anthropic.MessageStopEvent, anthropic.ContentBlockStopEvent:
+	case anthropic.MessageStopEvent:
+		// Flush a still-open server_tool_use block: the message can end without a trailing
+		// content_block_stop reaching us, and the buffered search must not be dropped.
+		if flushServerToolUse(streamCtx, result) {
+			return result, nil
+		}
 		return nil, nil
+
+	case anthropic.ContentBlockStopEvent:
+		// A server_tool_use block ends here: its input has finished streaming, so emit the one
+		// complete ToolSearchEvent for it. Every other block type produced its output on start/delta.
+		if flushServerToolUse(streamCtx, result) {
+			return result, nil
+		}
+		return nil, nil
+
 	case anthropic.ContentBlockStartEvent:
 		//	case anthropic.TextBlock:
 		//	case anthropic.ToolUseBlock:
@@ -1578,8 +1629,23 @@ func convStreamEvent(event anthropic.MessageStreamEventUnion, streamCtx *streamC
 		//	case anthropic.WebSearchToolResultBlock:
 		//	case anthropic.ThinkingBlock:
 		//	case anthropic.RedactedThinkingBlock:
-		err := convContentBlockToEinoMsg(e.ContentBlock.AsAny(), result, streamCtx)
-		if err != nil {
+		//
+		// A new block opening also closes any server_tool_use still buffered — defensive against a
+		// missed content_block_stop, so the prior search is emitted onto result rather than overwritten.
+		flushServerToolUse(streamCtx, result)
+		if block, ok := e.ContentBlock.AsAny().(anthropic.ServerToolUseBlock); ok {
+			name := string(block.Name)
+			if !strings.Contains(name, "tool_search_tool_") {
+				return nil, fmt.Errorf("server_tool_use not supported: %s", name)
+			}
+			// Streaming: input is empty here and arrives via input_json_delta. Buffer the block so
+			// those deltas accumulate onto one event at stop instead of leaking into ToolCalls.
+			streamCtx.serverToolUse = &serverToolUseState{id: block.ID, name: name}
+			return result, nil
+		}
+		// Any other block converts through the shared path (which the non-streaming Generate also
+		// uses, where server_tool_use input is already complete on start).
+		if err := convContentBlockToEinoMsg(e.ContentBlock.AsAny(), result, streamCtx); err != nil {
 			return nil, err
 		}
 		return result, nil
@@ -1597,6 +1663,12 @@ func convStreamEvent(event anthropic.MessageStreamEventUnion, streamCtx *streamC
 			setThinking(result, delta.Thinking)
 			result.ReasoningContent = delta.Thinking
 		case anthropic.InputJSONDelta:
+			// A server_tool_use block's input is buffered, not dispatched: routing it into ToolCalls
+			// would surface a server-side search as a bogus client tool call.
+			if streamCtx.serverToolUse != nil {
+				streamCtx.serverToolUse.input.WriteString(delta.PartialJSON)
+				return result, nil
+			}
 			result.ToolCalls = append(result.ToolCalls,
 				toolEvent(false, "", "", delta.PartialJSON, streamCtx))
 		case anthropic.SignatureDelta:

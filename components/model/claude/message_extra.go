@@ -261,6 +261,24 @@ func appendToolSearchEvent(msg *schema.Message, event ToolSearchEvent) {
 	setMsgExtra(msg, keyOfToolSearchEvents, events)
 }
 
+// GetToolSearchEvents returns the tool-search events (server_tool_use requests and their results)
+// captured on an assistant message, in order. Empty when the turn did no tool search. Callers that
+// persist history outside eino must round-trip these and restore them with SetToolSearchEvents, or
+// the next turn's assistant message loses its server_tool_use / tool_search_tool_result blocks and
+// the model re-searches (or the API rejects the reconstructed content).
+func GetToolSearchEvents(msg *schema.Message) []ToolSearchEvent {
+	return getToolSearchEvents(msg)
+}
+
+// SetToolSearchEvents restores tool-search events onto a message so a later turn replays the
+// server_tool_use / tool_search_tool_result blocks unchanged. A nil or empty slice is a no-op.
+func SetToolSearchEvents(msg *schema.Message, events []ToolSearchEvent) {
+	if len(events) == 0 {
+		return
+	}
+	setMsgExtra(msg, keyOfToolSearchEvents, events)
+}
+
 func getToolSearchEvents(msg *schema.Message) []ToolSearchEvent {
 	events, _ := getMsgExtraValue[[]ToolSearchEvent](msg, keyOfToolSearchEvents)
 	return events
